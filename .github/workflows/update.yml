@@ -15,7 +15,7 @@ jobs:
           python-version: "3.12"
       - run: python update.py
         env:
-          API_FOOTBALL_KEY: ${{ secrets.API_FOOTBALL_KEY }}
+          FOOTBALL_DATA_TOKEN: ${{ secrets.FOOTBALL_DATA_TOKEN }}
       - run: |
           git config user.name "bot"
           git config user.email "bot@users.noreply.github.com"
