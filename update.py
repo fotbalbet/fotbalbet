@@ -1,6 +1,6 @@
 import json, os, sys, time, datetime as dt, urllib.request, urllib.parse
 
-KEY = os.environ.get("API_FOOTBALL_KEY", "")
+KEY = os.environ.get("API_FOOTBALL_KEY", "").strip()
 BASE = "https://v3.football.api-sports.io"
 # (id competiție, sezon). Sezonul 2026 = sezonul 2026-27.
 LEAGUES = [(39, 2026),   # Premier League
