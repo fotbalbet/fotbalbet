@@ -1,73 +1,158 @@
-import json, os, sys, time, datetime as dt, urllib.request, urllib.error
+import json, os, sys, time, datetime as dt, urllib.request, urllib.parse, urllib.error
 
-TOKEN = os.environ.get("FOOTBALL_DATA_TOKEN", "").strip()
-BASE = "https://api.football-data.org/v4"
-# (cod competiție, nume). Dacă una nu e în planul gratuit, e sărită automat.
-COMPS = [("PL", "Premier League"), ("PD", "La Liga"), ("SA", "Serie A"), ("BL1", "Bundesliga"),
-         ("FL1", "Ligue 1"), ("CL", "Champions League"), ("PPL", "Primeira Liga"),
-         ("DED", "Eredivisie"), ("ELC", "Championship")]
-DAYS_AHEAD = 7   # câte zile înainte arată în lista de meciuri
-PAUSE = 7        # secunde între cereri (planul gratuit are limită de 10 pe minut)
-OUT = "docs/data.json"
+KEY = os.environ.get("API_FOOTBALL_KEY", "").strip()
+BASE = "https://v3.football.api-sports.io"
+SEASON = 2026  # sezonul 2026-27
+# (id competiție, nume). Poți adăuga sau scoate competiții.
+LEAGUES = [(39, "Premier League"), (140, "La Liga"), (135, "Serie A"), (78, "Bundesliga"),
+           (61, "Ligue 1"), (2, "Champions League"), (3, "Europa League"),
+           (848, "Conference League"), (283, "Liga 1"), (88, "Eredivisie")]
+LAST = 10          # câte meciuri recente păstrează pentru fiecare echipă
+DAYS_AHEAD = 7     # câte zile înainte arată în lista de meciuri
+RES_DAYS = 10      # rezultatele din ultimele zile, pentru validarea biletelor
+MAX_REQ = int(os.environ.get("MAX_REQ", "6000"))   # limită de cereri pe rulare
+PAUSE = float(os.environ.get("PAUSE", "0.4"))      # secunde între cereri
+CACHE, OUT = "data/cache.json", "docs/data.json"
+DONE = {"FT", "AET", "PEN"}
+MAP = {"Shots on Goal": "s", "Fouls": "f", "Corner Kicks": "c", "Offsides": "o",
+       "Yellow Cards": "y", "Red Cards": "r", "Ball Possession": "pos"}
+calls = 0
 
 
-def get(path):
-    req = urllib.request.Request(BASE + path, headers={"X-Auth-Token": TOKEN})
+def api(path, **params):
+    global calls
+    for _ in range(4):
+        if calls:
+            time.sleep(PAUSE)
+        calls += 1
+        req = urllib.request.Request(BASE + path + "?" + urllib.parse.urlencode(params),
+                                     headers={"x-apisports-key": KEY})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                d = json.load(r)
+        except urllib.error.HTTPError as e:
+            sys.exit("Eroare HTTP %s" % e.code)
+        err = d.get("errors")
+        if err:
+            if "ratelimit" in str(err).lower():
+                time.sleep(61)
+                continue
+            msg = "Eroare API: %s" % err
+            if "plan" in str(err).lower() or "season" in str(err).lower():
+                msg += "\nProbabil planul nu are acces la acest sezon. Verifică planul pe dashboard."
+            sys.exit(msg)
+        return d["response"]
+    sys.exit("Prea multe cereri într-un minut. Încearcă mai târziu.")
+
+
+def num(v):
+    if v is None:
+        return 0
+    if isinstance(v, str):
+        v = v.replace("%", "")
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return json.load(r)
-    except urllib.error.HTTPError as e:
-        return {"_error": e.code, "message": e.read().decode("utf-8", "ignore")[:200]}
+        return int(float(v))
+    except ValueError:
+        return 0
 
 
-def nm(t):
-    return t.get("shortName") or t.get("name") or "?"
+def parse(resp):
+    out = {}
+    for e in resp:
+        o = {}
+        for s in e["statistics"]:
+            k = MAP.get(s["type"])
+            if k:
+                o[k] = num(s["value"])
+        out[e["team"]["name"]] = o
+    return out
+
+
+def rec(f, as_home, st):
+    h, a = f["teams"]["home"]["name"], f["teams"]["away"]["name"]
+    gh, ga = f["goals"]["home"], f["goals"]["away"]
+    ht = f["score"]["halftime"]
+    me, op = (h, a) if as_home else (a, h)
+    g, p = (gh, ga) if as_home else (ga, gh)
+    hg, hp = (ht["home"], ht["away"]) if as_home else (ht["away"], ht["home"])
+    m = {"t": "A" if as_home else "D", "g": g, "p": p}
+    if hg is not None and hp is not None:
+        m["hg"], m["hp"] = hg, hp
+    x, y = st.get(me), st.get(op)
+    if x and y:
+        for k in ("c", "y", "r", "s", "f", "o"):
+            m[k] = x.get(k, 0)
+            m[k + "2"] = y.get(k, 0)
+        if x.get("pos") is not None:
+            m["pos"] = x["pos"]
+    return m
 
 
 def main():
-    if not TOKEN:
-        sys.exit("Lipsește secretul FOOTBALL_DATA_TOKEN")
+    if not KEY:
+        sys.exit("Lipsește secretul API_FOOTBALL_KEY")
+    os.makedirs("data", exist_ok=True)
     os.makedirs("docs", exist_ok=True)
-    teams, fx, ok = {}, [], 0
-    today = dt.date.today().isoformat()
-    end = (dt.date.today() + dt.timedelta(days=DAYS_AHEAD)).isoformat()
-    for i, (code, label) in enumerate(COMPS):
-        if i:
-            time.sleep(PAUSE)
-        d = get("/competitions/%s/matches" % code)
-        if d.get("_error") == 429:
-            time.sleep(65)
-            d = get("/competitions/%s/matches" % code)
-        if "_error" in d:
-            print("%s: sărit (eroare %s) %s" % (label, d["_error"], d.get("message", "")))
-            continue
-        ok += 1
-        n = 0
-        for m in sorted(d.get("matches", []), key=lambda x: x["utcDate"]):
-            h, a = nm(m["homeTeam"]), nm(m["awayTeam"])
-            day = m["utcDate"][:10]
-            sc = m.get("score", {})
-            ft, ht = sc.get("fullTime", {}), sc.get("halfTime", {})
-            if m["status"] == "FINISHED" and ft.get("home") is not None and ft.get("away") is not None:
-                for me, g, p, hg, hp, t in ((h, ft["home"], ft["away"], ht.get("home"), ht.get("away"), "A"),
-                                            (a, ft["away"], ft["home"], ht.get("away"), ht.get("home"), "D")):
-                    rec = {"t": t, "g": g, "p": p}
-                    if hg is not None and hp is not None:
-                        rec["hg"], rec["hp"] = hg, hp
-                    teams.setdefault(me, []).append(rec)
-                n += 1
-            elif m["status"] in ("SCHEDULED", "TIMED") and today <= day <= end:
-                fx.append({"h": h, "a": a, "d": day})
-                teams.setdefault(h, [])
-                teams.setdefault(a, [])
-        print("%s: %d meciuri jucate" % (label, n))
-    if not ok:
-        sys.exit("Nicio competiție nu a putut fi citită. Verifică secretul FOOTBALL_DATA_TOKEN.")
+    cache = json.load(open(CACHE, encoding="utf-8")) if os.path.exists(CACHE) else {}
+    fixtures = []
+    for lid, label in LEAGUES:
+        for f in api("/fixtures", league=lid, season=SEASON):
+            f["_c"] = label
+            fixtures.append(f)
+    fin = [f for f in fixtures if f["fixture"]["status"]["short"] in DONE
+           and f["goals"]["home"] is not None and f["goals"]["away"] is not None]
+    fin.sort(key=lambda f: f["fixture"]["date"])
+    byteam, need = {}, set()
+    for f in fin:
+        for n in (f["teams"]["home"]["name"], f["teams"]["away"]["name"]):
+            byteam.setdefault(n, []).append(f)
+    for n, L in byteam.items():
+        for f in L[-LAST:]:
+            need.add(f["fixture"]["id"])
+    today = dt.date.today()
+    cut = (today - dt.timedelta(days=RES_DAYS)).isoformat()
+    for f in fin:
+        if f["fixture"]["date"][:10] >= cut:
+            need.add(f["fixture"]["id"])
+    todo = [fid for fid in sorted(need) if str(fid) not in cache]
+    print("Meciuri necesare: %d, de adus: %d" % (len(need), len(todo)))
+    for fid in todo:
+        if calls >= MAX_REQ:
+            print("Limita de cereri atinsă; continuă la următoarea rulare.")
+            break
+        cache[str(fid)] = parse(api("/fixtures/statistics", fixture=fid))
+        if len(cache) % 25 == 0:
+            json.dump(cache, open(CACHE, "w", encoding="utf-8"), ensure_ascii=False)
+    json.dump(cache, open(CACHE, "w", encoding="utf-8"), ensure_ascii=False)
+
+    teams = {}
+    for n, L in byteam.items():
+        out = []
+        for f in L[-LAST:]:
+            home = f["teams"]["home"]["name"] == n
+            out.append(rec(f, home, cache.get(str(f["fixture"]["id"]), {})))
+        teams[n] = out
+    res = []
+    for f in fin:
+        d = f["fixture"]["date"][:10]
+        if d >= cut:
+            r = rec(f, True, cache.get(str(f["fixture"]["id"]), {}))
+            r.update({"h": f["teams"]["home"]["name"], "a": f["teams"]["away"]["name"], "d": d})
+            res.append(r)
+    end = (today + dt.timedelta(days=DAYS_AHEAD)).isoformat()
+    fx = []
+    for f in fixtures:
+        d = f["fixture"]["date"][:10]
+        if f["fixture"]["status"]["short"] in ("NS", "TBD") and today.isoformat() <= d <= end:
+            h, a = f["teams"]["home"]["name"], f["teams"]["away"]["name"]
+            fx.append({"h": h, "a": a, "d": d, "c": f["_c"]})
+            teams.setdefault(h, [])
+            teams.setdefault(a, [])
     fx.sort(key=lambda x: x["d"])
     out = {"updated": dt.datetime.now(dt.timezone.utc).strftime("%d.%m.%Y %H:%M UTC"),
-           "teams": [{"name": k, "m": v} for k, v in sorted(teams.items())], "fx": fx}
+           "teams": [{"name": k, "m": v} for k, v in sorted(teams.items())], "fx": fx, "res": res}
     json.dump(out, open(OUT, "w", encoding="utf-8"), ensure_ascii=False)
-    print("Echipe: %d, meciuri viitoare: %d" % (len(teams), len(fx)))
+    print("Echipe: %d, meciuri viitoare: %d, rezultate recente: %d, cereri: %d" % (len(teams), len(fx), len(res), calls))
 
 
 if __name__ == "__main__":
