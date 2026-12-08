@@ -69,7 +69,7 @@ details{margin-top:10px}summary{cursor:pointer;color:var(--mute)}
 (function(){
 var KEY='fotbal-stats-v2',S={teams:[],fx:[],tab:'h',sel:0,cur:0,ter:false,err:'',mk:-1,day:'',lists:{b:[],z:[],s:[]},tl:{b:0,z:0,s:0},pick:null,n:7,pt:'b',msg:'',rows:[]};
 try{var r=localStorage.getItem(KEY);if(r){var o=JSON.parse(r);if(o&&Array.isArray(o.teams)){S.teams=o.teams;S.fx=o.fx||[];S.sel=o.sel||0;S.cur=o.cur||0;S.ter=!!o.ter;S.seeded=o.seeded||'';if(o.lists)S.lists=o.lists;if(o.n!=null)S.n=o.n;}}}catch(e){}
-function save(){try{localStorage.setItem(KEY,JSON.stringify({teams:S.teams,fx:S.fx,sel:S.sel,cur:S.cur,ter:S.ter,seeded:S.seeded,lists:S.lists,n:S.n}));}catch(e){}}
+function save(){try{localStorage.setItem(KEY,JSON.stringify({teams:[],fx:[],sel:S.sel,cur:S.cur,ter:S.ter,seeded:S.seeded,lists:S.lists,n:S.n}));}catch(e){}}
 function $(i){return document.getElementById(i);}
 function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
 function fmt(x){return (Math.round(x*100)/100).toFixed(2).replace('.',',');}
