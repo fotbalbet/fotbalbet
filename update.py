@@ -154,6 +154,7 @@ def rec(f, as_home, st):
     g, p = (gh, ga) if as_home else (ga, gh)
     hg, hp = (ht["home"], ht["away"]) if as_home else (ht["away"], ht["home"])
     m = {"t": "A" if as_home else "D", "g": g, "p": p}
+    m["op"], m["dd"], m["cc"] = op, f["fixture"]["date"][:10], f.get("_c", "")
     if hg is not None and hp is not None:
         m["hg"], m["hp"] = hg, hp
     x, y = st.get(me), st.get(op)
